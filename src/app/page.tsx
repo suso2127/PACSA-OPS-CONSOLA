@@ -9,7 +9,7 @@ import { GuardView } from '@/components/dashboard/GuardView';
 import { LogOut, LayoutDashboard, Shield, Bell, Clock, Activity, AlertTriangle, RefreshCw, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toaster';
-import { collection, onSnapshot, query, where, getDocs, limit } from 'firebase/firestore';
+import { collection, onSnapshot, getDocsFromServer } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
@@ -86,6 +86,8 @@ export default function Home() {
       const newDeficits: {name: string, count: number, required: number, onSite: number, status: 'uncovered' | 'partial'}[] = [];
 
       latestProjects.forEach((p: any) => {
+        if (p.isActive === false) return;
+
         const required = Number(p.requirements?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.elementos ?? p.planilla_semanal?.[dayKey]?.elms ?? 0);
         const shiftHours = p.shiftHours?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.horas ?? p.planilla_semanal?.[dayKey]?.hrs ?? '12h';
         const onSite = activeRegs.filter((r: any) => matchesProject(r, p)).length;
@@ -129,9 +131,7 @@ export default function Home() {
           projectMap.set(key, p);
         } else {
           const existing = projectMap.get(key);
-          const existingHasPlanilla = !!(existing.planilla_semanal || existing.requirements);
-          const currentHasPlanilla = !!(p.planilla_semanal || p.requirements);
-          if (!existingHasPlanilla && currentHasPlanilla) {
+          if (!existing.planilla_semanal && p.planilla_semanal) {
             projectMap.set(key, p);
           }
         }
@@ -159,12 +159,12 @@ export default function Home() {
     if (isRefreshing) return;
     setIsRefreshing(true);
     try {
-      // Forzar lectura activa de colecciones clave en Firestore para verificar conectividad y actualizar caché
+      // Forzar lectura directa del servidor de colecciones clave en Firestore para actualizar los datos reales
       const collectionsToPing = ['projects', 'shift-registrations', 'novedades', 'active_units'];
       await Promise.all([
-        ...collectionsToPing.map(colName => getDocs(query(collection(db, colName), limit(1)))),
+        ...collectionsToPing.map(colName => getDocsFromServer(collection(db, colName))),
         // Breve retardo para garantizar que las suscripciones reconecten y el usuario aprecie el estado visual
-        new Promise(resolve => setTimeout(resolve, 800))
+        new Promise(resolve => setTimeout(resolve, 600))
       ]);
 
       // Incrementar refreshKey para actualizar todas las vistas hijas sin recargar la página completa

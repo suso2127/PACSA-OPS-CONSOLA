@@ -111,6 +111,8 @@ export function OperationalDashboard() {
       const processedPostKeys = new Set<string>();
 
       latestProjects.forEach(p => {
+        if (p.isActive === false) return;
+
         const postKey = (p.code || p.name || p.id || '').trim().toUpperCase();
         if (processedPostKeys.has(postKey)) return;
         processedPostKeys.add(postKey);
@@ -207,11 +209,9 @@ export function OperationalDashboard() {
         if (!projectMap.has(key)) {
           projectMap.set(key, p);
         } else {
-          // Si ya existe, conservar el que tenga mayor información (planilla_semanal o requerimientos)
+          // Misma regla de deduplicación que ProjectManagement para respetar el estado isActive exacto
           const existing = projectMap.get(key);
-          const existingHasPlanilla = !!(existing.planilla_semanal || existing.requirements);
-          const currentHasPlanilla = !!(p.planilla_semanal || p.requirements);
-          if (!existingHasPlanilla && currentHasPlanilla) {
+          if (!existing.planilla_semanal && p.planilla_semanal) {
             projectMap.set(key, p);
           }
         }
