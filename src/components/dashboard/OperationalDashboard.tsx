@@ -21,8 +21,9 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { getPanamaNow, calculatePostCoverageStatus } from '@/lib/coverage';
 import { Card, CardContent } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import {
@@ -57,19 +58,6 @@ export function OperationalDashboard() {
   });
 
   useEffect(() => {
-    // Evitar problemas de hidratación calculando la fecha en el cliente
-    const d = new Date();
-    const fullDate = d.toLocaleDateString('es-MX', { 
-      weekday: 'long', 
-      day: 'numeric', 
-      month: 'long', 
-      year: 'numeric' 
-    }).toUpperCase();
-    setCurrentDay(fullDate);
-
-    const dayNames = ['dom', 'lun', 'mar', 'mie', 'jue', 'vie', 'sab'];
-    const dayKey = dayNames[d.getDay()];
-
     // Normalizador táctico para coincidencia flexible de proyectos por código o nombre
     const normalize = (str?: string) => (str || '').trim().toUpperCase().replace(/[\s\-_.]+/g, '');
     const isShiftActive = (s: any) => {
@@ -102,17 +90,120 @@ export function OperationalDashboard() {
       return false;
     };
 
+    let latestProjects: any[] = [];
+    let latestRawShifts: any[] = [];
+    let hasProjectsLoaded = false;
+
+    const recomputeCoverage = () => {
+      const panama = getPanamaNow();
+      setCurrentDay(panama.formattedFullDate);
+      const dayKey = panama.dayKey;
+
+      if (!hasProjectsLoaded) return;
+
+      const activeShifts = latestRawShifts.filter(isShiftActive);
+      const newDeficits: {name: string, required: number, onSite: number}[] = [];
+      const allCoverages: PostCoverageItem[] = [];
+      const coverageData: any[] = [];
+      let totalReq = 0;
+      let activeCount = 0;
+      let doubleCount = 0;
+      const processedPostKeys = new Set<string>();
+
+      latestProjects.forEach(p => {
+        const postKey = (p.code || p.name || p.id || '').trim().toUpperCase();
+        if (processedPostKeys.has(postKey)) return;
+        processedPostKeys.add(postKey);
+
+        const req = Number(p.requirements?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.elementos ?? p.planilla_semanal?.[dayKey]?.elms ?? 0);
+        const shiftHours = p.shiftHours?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.horas ?? p.planilla_semanal?.[dayKey]?.hrs ?? '12h';
+        totalReq += req;
+
+        // Filtrar registros vinculados a este proyecto (por código o nombre)
+        const projectShifts = activeShifts.filter((s: any) => matchesProject(s, p));
+        const onSite = projectShifts.length;
+        const doubles = projectShifts.filter((s: any) => s.status === 'Doble' || s.duration === '24h' || s.shiftDuration === '24h').length;
+        const actives = onSite - doubles;
+
+        activeCount += actives;
+        doubleCount += doubles;
+
+        const missing = Math.max(0, req - onSite);
+
+        const status = calculatePostCoverageStatus({
+          required: req,
+          onSite,
+          horaInicio: p.horaInicio,
+          toleranciaMin: p.toleranciaMin,
+          shiftHours,
+          currentMinutes: panama.currentMinutes,
+        });
+
+        if (req > 0 || onSite > 0) {
+          allCoverages.push({
+            id: p.id,
+            name: p.name || p.code || 'Sin Nombre',
+            code: p.code || '',
+            required: req,
+            onSite,
+            missing,
+            status
+          });
+
+          // Data para el gráfico de barras de cobertura
+          coverageData.push({
+            name: p.code || p.name,
+            required: req,
+            onSite: onSite,
+          });
+        }
+
+        // Detectar déficit de cobertura
+        if (onSite < req) {
+          newDeficits.push({ name: p.name || p.code, required: req, onSite });
+        }
+      });
+
+      // Orden de urgencia: Primero ROJO (Sin cubrir), luego AMARILLO (Por cubrir), luego VERDE (Completo)
+      allCoverages.sort((a, b) => {
+        const priority = { uncovered: 0, partial: 1, covered: 2 };
+        if (priority[a.status] !== priority[b.status]) {
+          return priority[a.status] - priority[b.status];
+        }
+        return b.missing - a.missing;
+      });
+
+      const totalInSite = activeCount + doubleCount;
+      const missing = Math.max(0, totalReq - totalInSite);
+      const coverage = totalReq > 0 ? Math.round((totalInSite / totalReq) * 100) : (totalInSite > 0 ? 100 : 0);
+
+      // Sincronización global de métricas en tiempo real
+      setStats({
+        required: totalReq,
+        active: activeCount,
+        double: doubleCount,
+        missing,
+        coverage
+      });
+      setDeficits(newDeficits);
+      setPostCoverages(allCoverages);
+      setProjectCoverageData(coverageData);
+    };
+
+    // Inicializar fecha de Panamá inmediatamente
+    setCurrentDay(getPanamaNow().formattedFullDate);
+
     // Escucha en tiempo real de proyectos para obtener requerimientos
     const unsubProjects = onSnapshot(collection(db, 'projects'), (projectSnap) => {
       const rawProjects = projectSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as any));
-      
+
       // Deduplicar puestos estrictamente para evitar puestos duplicados en el dashboard
       const projectMap = new Map<string, any>();
       rawProjects.forEach(p => {
         const pCode = (p.code || (p.id?.startsWith('GP-') ? p.id : '') || '').trim().toUpperCase();
         const pName = (p.name || p.nombre || '').trim().toUpperCase();
         const key = pCode || pName || p.id;
-        
+
         if (!projectMap.has(key)) {
           projectMap.set(key, p);
         } else {
@@ -125,112 +216,25 @@ export function OperationalDashboard() {
           }
         }
       });
-      const projects = Array.from(projectMap.values());
-      
-      // Escucha en tiempo real de registros de turno (Comando Operaciones)
-      const unsubShifts = onSnapshot(collection(db, 'shift-registrations'), (shiftSnap) => {
-        const rawShifts = shiftSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        const activeShifts = rawShifts.filter(isShiftActive);
-
-        const newDeficits: {name: string, required: number, onSite: number}[] = [];
-        const allCoverages: PostCoverageItem[] = [];
-        const coverageData: any[] = [];
-        let totalReq = 0;
-        let activeCount = 0;
-        let doubleCount = 0;
-        const processedPostKeys = new Set<string>();
-
-        projects.forEach(p => {
-          const postKey = (p.code || p.name || p.id || '').trim().toUpperCase();
-          if (processedPostKeys.has(postKey)) return;
-          processedPostKeys.add(postKey);
-
-          const req = Number(p.requirements?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.elementos ?? p.planilla_semanal?.[dayKey]?.elms ?? 0);
-          totalReq += req;
-          
-          // Filtrar registros vinculados a este proyecto (por código o nombre)
-          const projectShifts = activeShifts.filter((s: any) => matchesProject(s, p));
-          const onSite = projectShifts.length;
-          const doubles = projectShifts.filter((s: any) => s.status === 'Doble' || s.duration === '24h' || s.shiftDuration === '24h').length;
-          const actives = onSite - doubles;
-          
-          activeCount += actives;
-          doubleCount += doubles;
-
-          const missing = Math.max(0, req - onSite);
-
-          // Clasificación semántica estricta por colores:
-          // ROJO: Sin cubrir (0 elementos en sitio)
-          // AMARILLO: Por cubrir (cobertura parcial: onSite > 0 y onSite < req)
-          // VERDE: Completo (servicio completo: onSite >= req)
-          let status: 'uncovered' | 'partial' | 'covered' = 'covered';
-          if (req > 0) {
-            if (onSite === 0) {
-              status = 'uncovered'; // ROJO: Sin cubrir
-            } else if (onSite < req) {
-              status = 'partial'; // AMARILLO: Por cubrir
-            } else {
-              status = 'covered'; // VERDE: Completo
-            }
-          } else if (onSite > 0) {
-            status = 'covered'; // VERDE: Completo
-          }
-
-          if (req > 0 || onSite > 0) {
-            allCoverages.push({
-              id: p.id,
-              name: p.name || p.code || 'Sin Nombre',
-              code: p.code || '',
-              required: req,
-              onSite,
-              missing,
-              status
-            });
-
-            // Data para el gráfico de barras de cobertura
-            coverageData.push({
-              name: p.code || p.name,
-              required: req,
-              onSite: onSite,
-            });
-          }
-
-          // Detectar déficit de cobertura
-          if (onSite < req) {
-            newDeficits.push({ name: p.name || p.code, required: req, onSite });
-          }
-        });
-
-        // Orden de urgencia: Primero ROJO (Sin cubrir), luego AMARILLO (Por cubrir), luego VERDE (Completo)
-        allCoverages.sort((a, b) => {
-          const priority = { uncovered: 0, partial: 1, covered: 2 };
-          if (priority[a.status] !== priority[b.status]) {
-            return priority[a.status] - priority[b.status];
-          }
-          return b.missing - a.missing;
-        });
-
-        const totalInSite = activeCount + doubleCount;
-        const missing = Math.max(0, totalReq - totalInSite);
-        const coverage = totalReq > 0 ? Math.round((totalInSite / totalReq) * 100) : (totalInSite > 0 ? 100 : 0);
-
-        // Sincronización global de métricas en tiempo real
-        setStats({
-          required: totalReq,
-          active: activeCount,
-          double: doubleCount,
-          missing,
-          coverage
-        });
-        setDeficits(newDeficits);
-        setPostCoverages(allCoverages);
-        setProjectCoverageData(coverageData);
-      });
-
-      return () => unsubShifts();
+      latestProjects = Array.from(projectMap.values());
+      hasProjectsLoaded = true;
+      recomputeCoverage();
     });
 
-    return () => unsubProjects();
+    // Escucha en tiempo real de registros de turno (Comando Operaciones)
+    const unsubShifts = onSnapshot(collection(db, 'shift-registrations'), (shiftSnap) => {
+      latestRawShifts = shiftSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      recomputeCoverage();
+    });
+
+    // Recalcular cada 30s para reflejar cambios de hora en America/Panama (tolerancia y turno 24h)
+    const intervalId = setInterval(recomputeCoverage, 30000);
+
+    return () => {
+      unsubProjects();
+      unsubShifts();
+      clearInterval(intervalId);
+    };
   }, []);
 
   const forceData = [
@@ -567,7 +571,7 @@ export function OperationalDashboard() {
                               <span className={`text-[10px] font-bold uppercase mt-1 block ${
                                 isUncovered ? 'text-red-300' : isPartial ? 'text-amber-300' : 'text-emerald-300'
                               }`}>
-                                {isUncovered && `0 de ${d.required} en sitio`}
+                                {isUncovered && `${d.onSite} de ${d.required} en sitio`}
                                 {isPartial && `${d.onSite} de ${d.required} en sitio (Parcial)`}
                                 {isCovered && `${d.onSite} de ${d.required} en sitio (100%)`}
                               </span>

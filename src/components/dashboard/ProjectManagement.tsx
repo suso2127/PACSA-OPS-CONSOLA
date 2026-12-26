@@ -107,6 +107,8 @@ interface Project {
     sab: string;
     dom: string;
   };
+  horaInicio?: string;
+  toleranciaMin?: number | string;
   planilla_semanal?: PlanillaSemanal;
 }
 
@@ -122,6 +124,8 @@ export function ProjectManagement() {
     name: '',
     location: '',
     type: 'Comercial',
+    horaInicio: '',
+    toleranciaMin: 30 as number | string,
     requirements: {
       lun: 0, mar: 0, mie: 0, jue: 0, vie: 0, sab: 0, dom: 0,
     },
@@ -167,6 +171,8 @@ export function ProjectManagement() {
           id: docSnap.id,
           ...data,
           code: code || data.code,
+          horaInicio: data.horaInicio || '',
+          toleranciaMin: data.toleranciaMin !== undefined && data.toleranciaMin !== null ? Number(data.toleranciaMin) : 30,
           requirements,
           shiftHours,
           planilla_semanal: pSem
@@ -301,9 +307,15 @@ export function ProjectManagement() {
       }
 
       const planilla_semanal = buildPlanillaSemanal(formData.requirements, formData.shiftHours);
+      const parsedTolerancia =
+        formData.toleranciaMin === '' || formData.toleranciaMin === undefined || formData.toleranciaMin === null
+          ? 30
+          : Math.max(0, Number(formData.toleranciaMin) || 0);
 
       await addDoc(collection(db, 'projects'), {
         ...formData,
+        horaInicio: (formData.horaInicio || '').trim(),
+        toleranciaMin: parsedTolerancia,
         planilla_semanal,
         isActive: true,
         code: codeUpper,
@@ -321,6 +333,8 @@ export function ProjectManagement() {
         name: '',
         location: '',
         type: 'Comercial',
+        horaInicio: '',
+        toleranciaMin: 30,
         requirements: { lun: 0, mar: 0, mie: 0, jue: 0, vie: 0, sab: 0, dom: 0 },
         shiftHours: { lun: '12h', mar: '12h', mie: '12h', jue: '12h', vie: '12h', sab: '12h', dom: '12h' }
       });
@@ -384,11 +398,18 @@ export function ProjectManagement() {
       const hours = editingProject.shiftHours || { lun: '12h', mar: '12h', mie: '12h', jue: '12h', vie: '12h', sab: '12h', dom: '12h' };
       const planilla_semanal = buildPlanillaSemanal(editingProject.requirements, hours);
 
+      const parsedTolerancia =
+        editingProject.toleranciaMin === '' || editingProject.toleranciaMin === undefined || editingProject.toleranciaMin === null
+          ? 30
+          : Math.max(0, Number(editingProject.toleranciaMin) || 0);
+
       await updateDoc(projectRef, {
         code: editingProject.code.trim().toUpperCase(),
         name: editingProject.name,
         location: editingProject.location,
         type: editingProject.type,
+        horaInicio: (editingProject.horaInicio || '').trim(),
+        toleranciaMin: parsedTolerancia,
         requirements: editingProject.requirements,
         shiftHours: hours,
         planilla_semanal: planilla_semanal,
@@ -495,6 +516,42 @@ export function ProjectManagement() {
                   <SelectItem value="Construcción">Construcción</SelectItem>
                 </SelectContent>
               </Select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-[11px] font-bold text-white/90 flex items-center gap-1.5">
+                  <Clock className="h-3 w-3 text-[#6366f1]" />
+                  Hora de inicio
+                </Label>
+                <Input
+                  type="time"
+                  value={formData.horaInicio}
+                  onChange={(e) => setFormData({ ...formData, horaInicio: e.target.value })}
+                  style={{ colorScheme: 'dark' }}
+                  className="bg-[#252535] border-none h-10 text-sm font-mono text-white focus-visible:ring-1 focus-visible:ring-[#6366f1]/50"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-[11px] font-bold text-white/90">
+                  Tolerancia (min)
+                </Label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={720}
+                  value={formData.toleranciaMin}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setFormData({
+                      ...formData,
+                      toleranciaMin: raw === '' ? '' : Math.max(0, parseInt(raw, 10) || 0)
+                    });
+                  }}
+                  className="bg-[#252535] border-none h-10 text-sm font-mono text-white focus-visible:ring-1 focus-visible:ring-[#6366f1]/50"
+                />
+              </div>
             </div>
 
             <div className="pt-4">
@@ -611,7 +668,11 @@ export function ProjectManagement() {
                         <Button 
                           variant="ghost" 
                           size="icon" 
-                          onClick={() => setEditingProject(project)}
+                          onClick={() => setEditingProject({
+                            ...project,
+                            horaInicio: project.horaInicio || '',
+                            toleranciaMin: project.toleranciaMin !== undefined && project.toleranciaMin !== null ? project.toleranciaMin : 30
+                          })}
                           className="text-muted-foreground hover:text-primary h-8 w-8"
                           title="Editar Proyecto"
                         >
@@ -678,6 +739,41 @@ export function ProjectManagement() {
                     value={editingProject.location}
                     onChange={(e) => setEditingProject({...editingProject, location: e.target.value})}
                     className="bg-[#252535] border-none h-11 text-sm text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label className="text-[11px] font-bold text-white/70 flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5 text-primary" />
+                    Hora de inicio
+                  </Label>
+                  <Input
+                    type="time"
+                    value={editingProject.horaInicio || ''}
+                    onChange={(e) => setEditingProject({ ...editingProject, horaInicio: e.target.value })}
+                    style={{ colorScheme: 'dark' }}
+                    className="bg-[#252535] border-none h-11 text-sm font-mono text-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-[11px] font-bold text-white/70">
+                    Tolerancia (min)
+                  </Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={720}
+                    value={editingProject.toleranciaMin !== undefined && editingProject.toleranciaMin !== null ? editingProject.toleranciaMin : 30}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setEditingProject({
+                        ...editingProject,
+                        toleranciaMin: raw === '' ? '' : Math.max(0, parseInt(raw, 10) || 0)
+                      });
+                    }}
+                    className="bg-[#252535] border-none h-11 text-sm font-mono text-white"
                   />
                 </div>
               </div>

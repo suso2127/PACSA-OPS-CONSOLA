@@ -15,6 +15,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
+import { getPanamaNow, calculatePostCoverageStatus } from '@/lib/coverage';
 
 type Role = 'Admin' | 'Supervisor' | 'Guard';
 
@@ -29,13 +30,7 @@ export default function Home() {
 
   useEffect(() => {
     const updateTime = () => {
-      const now = new Date();
-      setCurrentTime(now.toLocaleTimeString('es-MX', { 
-        hour: '2-digit', 
-        minute: '2-digit', 
-        second: '2-digit',
-        hour12: false 
-      }));
+      setCurrentTime(getPanamaNow().formattedTime);
     };
     
     updateTime();
@@ -46,10 +41,6 @@ export default function Home() {
   // Sistema de Alerta de Cobertura en Tiempo Real
   useEffect(() => {
     if (!role) return;
-
-    const d = new Date();
-    const dayNames = ['dom', 'lun', 'mar', 'mie', 'jue', 'vie', 'sab'];
-    const dayKey = dayNames[d.getDay()];
 
     const normalize = (str?: string) => (str || '').trim().toUpperCase().replace(/[\s\-_.]+/g, '');
     const isShiftActive = (s: any) => {
@@ -82,6 +73,51 @@ export default function Home() {
       return false;
     };
 
+    let latestProjects: any[] = [];
+    let latestRawShifts: any[] = [];
+    let hasProjectsLoaded = false;
+
+    const recomputeDeficits = () => {
+      if (!hasProjectsLoaded) return;
+
+      const panama = getPanamaNow();
+      const dayKey = panama.dayKey;
+      const activeRegs = latestRawShifts.filter(isShiftActive);
+      const newDeficits: {name: string, count: number, required: number, onSite: number, status: 'uncovered' | 'partial'}[] = [];
+
+      latestProjects.forEach((p: any) => {
+        const required = Number(p.requirements?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.elementos ?? p.planilla_semanal?.[dayKey]?.elms ?? 0);
+        const shiftHours = p.shiftHours?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.horas ?? p.planilla_semanal?.[dayKey]?.hrs ?? '12h';
+        const onSite = activeRegs.filter((r: any) => matchesProject(r, p)).length;
+
+        if (onSite < required) {
+          const status = calculatePostCoverageStatus({
+            required,
+            onSite,
+            horaInicio: p.horaInicio,
+            toleranciaMin: p.toleranciaMin,
+            shiftHours,
+            currentMinutes: panama.currentMinutes,
+          });
+          newDeficits.push({
+            name: p.name || p.code,
+            count: required - onSite,
+            required,
+            onSite,
+            status: status === 'uncovered' ? 'uncovered' : 'partial',
+          });
+        }
+      });
+
+      // Alarma sonora táctica al detectar nuevos faltantes
+      if (newDeficits.length > prevDeficitCount.current) {
+        playAlarm();
+      }
+
+      setDeficits(newDeficits);
+      prevDeficitCount.current = newDeficits.length;
+    };
+
     const unsubProjects = onSnapshot(collection(db, 'projects'), (projectSnap) => {
       const rawProjects = projectSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       const projectMap = new Map<string, any>();
@@ -100,41 +136,23 @@ export default function Home() {
           }
         }
       });
-      const projects = Array.from(projectMap.values());
-      
-      const unsubShifts = onSnapshot(collection(db, 'shift-registrations'), (shiftSnap) => {
-        const rawShifts = shiftSnap.docs.map(doc => doc.data() as any);
-        const activeRegs = rawShifts.filter(isShiftActive);
-        const newDeficits: {name: string, count: number, required: number, onSite: number, status: 'uncovered' | 'partial'}[] = [];
-        
-        projects.forEach((p: any) => {
-          const required = Number(p.requirements?.[dayKey] ?? p.planilla_semanal?.[dayKey]?.elementos ?? p.planilla_semanal?.[dayKey]?.elms ?? 0);
-          const onSite = activeRegs.filter((r: any) => matchesProject(r, p)).length;
-          
-          if (onSite < required) {
-            newDeficits.push({
-              name: p.name || p.code,
-              count: required - onSite,
-              required,
-              onSite,
-              status: onSite === 0 ? 'uncovered' : 'partial'
-            });
-          }
-        });
-        
-        // Alarma sonora táctica al detectar nuevos faltantes
-        if (newDeficits.length > prevDeficitCount.current) {
-          playAlarm();
-        }
-        
-        setDeficits(newDeficits);
-        prevDeficitCount.current = newDeficits.length;
-      });
-
-      return () => unsubShifts();
+      latestProjects = Array.from(projectMap.values());
+      hasProjectsLoaded = true;
+      recomputeDeficits();
     });
 
-    return () => unsubProjects();
+    const unsubShifts = onSnapshot(collection(db, 'shift-registrations'), (shiftSnap) => {
+      latestRawShifts = shiftSnap.docs.map(doc => doc.data() as any);
+      recomputeDeficits();
+    });
+
+    const intervalId = setInterval(recomputeDeficits, 30000);
+
+    return () => {
+      unsubProjects();
+      unsubShifts();
+      clearInterval(intervalId);
+    };
   }, [role, refreshKey]);
 
   const handleRefreshSystem = async () => {
@@ -152,12 +170,7 @@ export default function Home() {
       // Incrementar refreshKey para actualizar todas las vistas hijas sin recargar la página completa
       setRefreshKey(prev => prev + 1);
 
-      const nowTime = new Date().toLocaleTimeString('es-MX', { 
-        hour: '2-digit', 
-        minute: '2-digit', 
-        second: '2-digit',
-        hour12: false 
-      });
+      const nowTime = getPanamaNow().formattedTime;
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('system-refresh', { detail: { timestamp: Date.now() } }));
@@ -334,7 +347,7 @@ export default function Home() {
           <div className="flex items-center gap-4 px-5 py-2 bg-[#1a1b2e] rounded-xl border border-primary/30 shadow-[0_0_20px_rgba(59,130,246,0.1)] group">
             <div className="hidden lg:flex flex-col items-end border-r border-white/10 pr-4">
               <span className="text-[8px] font-black text-primary uppercase tracking-[0.2em] leading-none mb-1">Standard Time</span>
-              <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest leading-none">UTC-6 MX</span>
+              <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest leading-none">UTC-5 PA</span>
             </div>
             <div className="flex items-center gap-3">
               <Clock className="h-4 w-4 text-primary animate-pulse" />
